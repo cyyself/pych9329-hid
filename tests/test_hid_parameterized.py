@@ -257,6 +257,17 @@ class TestEdgeCases:
         
         # Should handle gracefully without crashing
         # May or may not generate reports depending on implementation
+
+
+def test_set_mouse_mode_validation(fake_transport):
+    gui = HIDController(fake_transport)
+
+    gui.setMouseMode('relative')
+
+    assert gui.mouse_mode == 'relative'
+
+    with pytest.raises(ValueError):
+        gui.setMouseMode('invalid')
     
     @pytest.mark.parametrize("x,y", [
         (-100, -100),

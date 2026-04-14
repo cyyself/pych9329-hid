@@ -66,3 +66,40 @@ def test_drag_to_and_rel(fake_transport):
     fake_transport._hid.mouse_calls.clear()
     gui.dragTo(50, 40)
     assert any(c[0] == 'rel' or c[0] == 'abs' for c in fake_transport._hid.mouse_calls)
+
+
+def test_relative_mode_click_uses_relative_reports(fake_transport):
+    gui = HIDController(
+        fake_transport,
+        screen_width=300,
+        screen_height=200,
+        mouse_mode='relative',
+    )
+    fake_transport._hid.mouse_calls.clear()
+
+    gui.click(50, 40)
+
+    assert fake_transport._hid.mouse_calls
+    assert all(call[0] == 'rel' for call in fake_transport._hid.mouse_calls)
+    assert any(call[3] == 0x01 for call in fake_transport._hid.mouse_calls)
+    assert fake_transport._hid.mouse_calls[-1][3] == 0x00
+
+
+def test_relative_mode_drag_carries_button_mask(fake_transport):
+    gui = HIDController(
+        fake_transport,
+        screen_width=300,
+        screen_height=200,
+        mouse_mode='relative',
+    )
+    fake_transport._hid.mouse_calls.clear()
+
+    gui.dragRel(20, 10)
+
+    movement_calls = [
+        call for call in fake_transport._hid.mouse_calls
+        if call[0] == 'rel' and (call[1] != 0 or call[2] != 0)
+    ]
+    assert movement_calls
+    assert any(call[3] == 0x01 for call in movement_calls)
+    assert fake_transport._hid.mouse_calls[-1][3] == 0x00

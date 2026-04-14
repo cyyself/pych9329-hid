@@ -30,16 +30,24 @@ class HIDController:
     - CH9329 raises SerialTransportError for hard errors (transport failure)
     """
 
-    def __init__(self, transport, screen_width=1920, screen_height=1080):
+    def __init__(
+        self,
+        transport,
+        screen_width=1920,
+        screen_height=1080,
+        mouse_mode="absolute",
+    ):
         """
         Args:
             transport: Initialized SerialTransport instance.
             screen_width (int): Logical width of the target display.
             screen_height (int): Logical height of the target display.
+            mouse_mode (str): Mouse report mode, either "absolute" or "relative".
         """
         self._protocol = CH9329(transport)
         self._width = screen_width
         self._height = screen_height
+        self.setMouseMode(mouse_mode)
 
         # --- Global Timing Configuration ---
         # Interval between atomic reports to prevent hardware buffer overflow
@@ -81,6 +89,73 @@ class HIDController:
         if t > 0:
             time.sleep(t)
 
+    def _send_relative_mouse(self, dx=0, dy=0, wheel=0):
+        """Sends a relative mouse report while preserving current button state."""
+        self._protocol.send_mouse_rel(
+            dx=dx, dy=dy, buttons=self._mouse_btn_mask, wheel=wheel
+        )
+
+    def _send_relative_motion(self, dx, dy):
+        """Splits large relative movement into CH9329-sized packets."""
+        remaining_x = int(dx)
+        remaining_y = int(dy)
+
+        while remaining_x > 127 or remaining_x < -127 or remaining_y > 127 or remaining_y < -127:
+            step_x = max(-127, min(127, remaining_x))
+            step_y = max(-127, min(127, remaining_y))
+            self._send_relative_mouse(dx=step_x, dy=step_y)
+            remaining_x -= step_x
+            remaining_y -= step_y
+
+        if remaining_x != 0 or remaining_y != 0:
+            self._send_relative_mouse(dx=remaining_x, dy=remaining_y)
+
+    def _move_relative(self, dx, dy, duration=0):
+        """Moves using relative mouse reports while tracking logical coordinates."""
+        start_x, start_y = self._mouse_x, self._mouse_y
+        target_x = self._clamp(start_x + dx, 0, self._width - 1)
+        target_y = self._clamp(start_y + dy, 0, self._height - 1)
+        total_dx = target_x - start_x
+        total_dy = target_y - start_y
+
+        if abs(total_dx) < 0.1 and abs(total_dy) < 0.1:
+            return
+
+        steps = 1 if duration <= 0 else max(1, int(duration / self.move_interval))
+        float_step_x = total_dx / steps
+        float_step_y = total_dy / steps
+        accum_x = 0.0
+        accum_y = 0.0
+        sent_total_x = 0
+        sent_total_y = 0
+
+        for _ in range(steps):
+            accum_x += float_step_x
+            accum_y += float_step_y
+
+            send_x = int(accum_x)
+            send_y = int(accum_y)
+
+            accum_x -= send_x
+            accum_y -= send_y
+
+            if send_x != 0 or send_y != 0:
+                self._send_relative_motion(send_x, send_y)
+                sent_total_x += send_x
+                sent_total_y += send_y
+
+            if duration > 0:
+                self._safe_delay(self.move_interval)
+
+        remaining_x = int(round(total_dx - sent_total_x))
+        remaining_y = int(round(total_dy - sent_total_y))
+        if remaining_x != 0 or remaining_y != 0:
+            self._send_relative_motion(remaining_x, remaining_y)
+
+        self._mouse_x = target_x
+        self._mouse_y = target_y
+        self._safe_delay()
+
     def _map_coords(self, x, y):
         """
         Maps logical pixel coordinates to HID Absolute range (0-4095).
@@ -99,12 +174,22 @@ class HIDController:
     def _commit_mouse_state(self):
         """
         The Source of Truth: Synchronizes internal X, Y, and Button states
-        to the hardware via the ABSOLUTE MOUSE command (0x04).
+        to the hardware via the configured mouse report mode.
         """
-        # print(self._mouse_x, self._mouse_y, self._mouse_btn_mask)
+        if self.mouse_mode == "relative":
+            self._send_relative_mouse(dx=0, dy=0)
+            return
 
         ax, ay = self._map_coords(self._mouse_x, self._mouse_y)
         self._protocol.send_mouse_abs(ax, ay, buttons=self._mouse_btn_mask)
+
+    def setMouseMode(self, mouse_mode: str):
+        """Switches mouse report mode between absolute and relative."""
+        if mouse_mode not in {"absolute", "relative"}:
+            raise ValueError(
+                f"mouse_mode must be 'absolute' or 'relative', got {mouse_mode!r}"
+            )
+        self.mouse_mode = mouse_mode
 
     # -------------------------------------------------
     # Keyboard Operations (Improved)
@@ -288,6 +373,10 @@ class HIDController:
         Moves the cursor to absolute logical coordinates with smoothing.
         If duration is 0, it jumps instantly.
         """
+        if self.mouse_mode == "relative":
+            self._move_relative(x - self._mouse_x, y - self._mouse_y, duration=duration)
+            return
+
         # 1. Setup targets and clamp to screen boundaries
         start_x, start_y = self._mouse_x, self._mouse_y
         target_x = self._clamp(x, 0, self._width - 1)
@@ -337,6 +426,10 @@ class HIDController:
     # scaling relationship. Use moveTo to simulate moveRel.
     # -------------------------------------------------
     def moveRel(self, dx, dy, duration=0):
+        if self.mouse_mode == "relative":
+            self._move_relative(dx, dy, duration=duration)
+            return
+
         self.moveTo(self._mouse_x + dx, self._mouse_y + dy, duration=duration)
 
     # -------------------------------------------------
@@ -360,9 +453,7 @@ class HIDController:
         total_steps = self._clamp(total_steps, 0, 150)
 
         for _ in range(total_steps):
-            self._protocol.send_mouse_rel(
-                dx=0, dy=0, buttons=self._mouse_btn_mask, wheel=direction
-            )
+            self._send_relative_mouse(dx=0, dy=0, wheel=direction)
 
             self._safe_delay()
 
@@ -438,7 +529,7 @@ class HIDController:
 
             if send_x != 0 or send_y != 0:
                 # Core operation: send relative displacement while button is held
-                self._protocol.send_mouse_rel(send_x, send_y)
+                self._send_relative_motion(send_x, send_y)
                 # self._safe_delay()
 
         # 5. Release mouse button

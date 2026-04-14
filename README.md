@@ -99,6 +99,20 @@ with SerialTransport(port='/dev/ttyUSB0', baudrate=115200) as transport:
     # Scrolling
     controller.scroll(5)  # Scroll up
     controller.hscroll(-2)  # Scroll left
+
+# For Android devices that ignore absolute mouse reports,
+# use relative mode so moveTo/click/drag are emitted via relative packets.
+with SerialTransport(port='/dev/ttyUSB0', baudrate=115200) as transport:
+    controller = HIDController(
+        transport,
+        screen_width=2400,
+        screen_height=1080,
+        mouse_mode='relative',
+    )
+
+    controller.moveTo(120, 200)
+    controller.click()
+    controller.dragRel(80, 0)
 ```
 
 ---
@@ -314,6 +328,7 @@ The transport layer provides custom exceptions:
 |-----------|--------|----------|-------------|
 | `screen_width` | int | 1920 | Screen width in pixels |
 | `screen_height` | int | 1080 | Screen height in pixels |
+| `mouse_mode` | str | `absolute` | Mouse report mode: `absolute` for desktop-style absolute reports, `relative` for targets like Android that only honor relative mouse packets |
 | `dwelling_time` | float | 0.01 | Delay between operations (seconds) |
 | `move_interval` | float | 0.015 | Mouse movement interval (seconds) |
 | `keypress_hold_time` | float | 0.05 | Key press duration (seconds) |
